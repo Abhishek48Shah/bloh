@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/Abhishek48Shah/blog/internal/pagination"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
-	"time"
 )
 
 type Storage struct {
@@ -22,13 +24,52 @@ var (
 	ErrConflict = errors.New("blog already exists")
 )
 
+const (
+	firstQuery  = `SELECT blog_id,title,content,created_at,updated_at FROM blogs WHERE user_id=$1 ORDER BY created_at DESC,blog_id DESC LIMIT $2`
+	secondQuery = `SELECT blogs_id,title,content,created_at,updated_at FROM blogs WHERE user_id=$1 AND (created_at,blog_id) < ($2,$3) ORDER BY created_at DESC, blog_id DESC LIMIT $4`
+)
+
 func NewStorage(pool *pgxpool.Pool, cache *redis.Client) *Storage {
 	return &Storage{pool: pool, cache: cache}
 }
-func (s *Storage) FindUserBlogs(ctx context.Context, id int) (*Blog, error) {
-	var blog Blog
-	return &blog, nil
+
+func (s *Storage) FindUserBlogs(ctx context.Context, userID int, cursor *pagination.Cursor, limit int) ([]Blog, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if cursor == nil || cursor.CreatedAt == nil || cursor.BlogID == nil {
+		rows, err = s.pool.Query(ctx, firstQuery, userID, limit+1)
+	} else {
+		rows, err = s.pool.Query(ctx, secondQuery, userID, cursor.CreatedAt, cursor.BlogID, limit+1)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, fmt.Errorf("find blog: %w", err)
+		case errors.Is(err, context.Canceled):
+			return nil, fmt.Errorf("find blog: %w", err)
+		default:
+			return nil, fmt.Errorf("find blog: %w", err)
+		}
+	}
+	defer rows.Close()
+	userBlogs := make([]Blog, 0, limit)
+	for rows.Next() {
+		var blog Blog
+		if err := rows.Scan(&blog.Id, &blog.Title, &blog.Content, &blog.CreatedAt, &blog.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("find user blogs: scan blog: %w", err)
+		}
+		userBlogs = append(userBlogs, blog)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("find user blogs: iterate blogs: %w", err)
+	}
+	return userBlogs, nil
 }
+
 func (s *Storage) FindBlogById(ctx context.Context, blogID int) (*Blog, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

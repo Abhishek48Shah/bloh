@@ -1,15 +1,10 @@
 package blog
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base32"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
+	"github.com/Abhishek48Shah/blog/internal/pagination"
 	"github.com/Abhishek48Shah/blog/internal/util"
 	"github.com/go-playground/validator/v10"
 )
@@ -29,13 +24,14 @@ type UpdateBlogInput struct {
 	Title   *string
 	Content *string
 }
-type Pagination struct {
-	limit  int
-	curosr *string
+type BlogPage struct {
+	Blogs      []Blog
+	NextCursor *pagination.Cursor
 }
-
-var ErrMismatchedHMC = errors.New("crypto/hmac: signature error")
-var ErrInvalidTokenFormat = errors.New("invalid token format")
+type ListBlogsResponse struct {
+	Blogs      []Blog `json:"blogs"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
 
 func validateBlog(validate *validator.Validate, input any) error {
 	if err := validate.Struct(input); err != nil {
@@ -59,40 +55,4 @@ func validateBlog(validate *validator.Validate, input any) error {
 		return util.ValidationErr(validationErr)
 	}
 	return nil
-}
-func sign(data []byte, secretKey []byte) []byte {
-	mac := hmac.New(sha256.New, secretKey)
-	mac.Write(data)
-	return mac.Sum(nil)
-}
-func Decode(token string, secret []byte) (string, error) {
-	if token == "" {
-		return "", nil
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 {
-		return "", ErrInvalidTokenFormat
-	}
-	payload, err := base32.StdEncoding.DecodeString(parts[0])
-	if err != nil {
-		return "", err
-	}
-	if !hmac.Equal(sign(payload, secret), []byte(parts[1])) {
-		return "", ErrMismatchedHMC
-	}
-	var cursor string
-	err = json.Unmarshal(payload, &cursor)
-	if err != nil {
-		return "", err
-	}
-	return cursor, nil
-}
-func Encode(cursor string, secretKey []byte) (string, error) {
-	payload, err := json.Marshal(cursor)
-	if err != nil {
-		return "", err
-	}
-	raw := base32.StdEncoding.EncodeToString(payload)
-	signature := string(sign(payload, secretKey))
-	return fmt.Sprintf("%s.%s", raw, signature), nil
 }

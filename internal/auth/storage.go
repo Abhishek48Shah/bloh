@@ -44,7 +44,7 @@ func (s *Storage) FindByEmail(ctx context.Context, email string, user *User) err
 func (s *Storage) Create(ctx context.Context, data *SignupInput, user *User) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	query := `INSERT INTO USERS username,email,password VALUES ($1,$2,$3) RETURNING id,role`
+	query := `INSERT INTO users (username,email,password) VALUES ($1,$2,$3) RETURNING id,role`
 	err := s.pool.QueryRow(ctx, query, data.Username, data.Email, data.Password).Scan(&user.ID, &user.Role)
 	if err != nil {
 		switch {
@@ -73,13 +73,26 @@ func (s *Storage) Check(ctx context.Context, email string) (bool, error) {
 	}
 	return isExist, nil
 }
-func (s *Storage) StoreSession(ctx context.Context, key *string, expireAt time.Duration, session *Session) error {
+func (s *Storage) StoreSession(ctx context.Context, key *string, expireAt time.Duration, session []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := s.cache.Set(ctx, *key, session, expireAt).Err(); err != nil {
 		switch {
 		case errors.Is(err, redis.ErrPoolTimeout), errors.Is(err, context.DeadlineExceeded):
 			return util.TimeoutErr("request time out.", err)
+		default:
+			return util.InternalServerErr("internal server error", err)
+		}
+	}
+	return nil
+}
+func (s *Storage) DeleteSession(ctx context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.cache.Del(ctx, key).Err(); err != nil {
+		switch {
+		case errors.Is(err, redis.ErrPoolTimeout), errors.Is(err, context.DeadlineExceeded):
+			return util.TimeoutErr("request time out.", fmt.Errorf("timeout: %w", err))
 		default:
 			return util.InternalServerErr("internal server error", err)
 		}

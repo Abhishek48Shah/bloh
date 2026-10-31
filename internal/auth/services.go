@@ -2,44 +2,47 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"time"
 
+	"github.com/Abhishek48Shah/blog/internal/token"
 	"github.com/Abhishek48Shah/blog/internal/util"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type AuthService struct {
-	storage *Storage
+	storage  *Storage
+	tokenSvc *token.TokenService
 }
 
-func NewAuthService(storage *Storage) *AuthService {
-	return &AuthService{storage: storage}
+func NewAuthService(storage *Storage, tokenService *token.TokenService) *AuthService {
+	return &AuthService{storage: storage, tokenSvc: tokenService}
 }
-func (s *AuthService) GetByEmail(ctx context.Context, data *LoginInput) (*Token, error) {
+func (s *AuthService) GetByEmail(ctx context.Context, data *LoginInput) (*token.IssuedToken, error) {
 	var user User
 	err := s.storage.FindByEmail(ctx, data.Email, &user)
 	if err != nil {
 		return nil, err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(data.Password)); err != nil {
-		return nil, util.UnauthorizedErr("invalid email or password", err)
+		return nil, util.UnauthorizedErr("invalid email or password", fmt.Errorf("comparing hash password: %w", err))
 	}
-	randByt := make([]byte, 32)
-	if _, err = rand.Read(randByt); err != nil {
-		return nil, util.InternalServerErr("internal server error", err)
-	}
-	key := hex.EncodeToString(randByt)
-	expiredAt := 7 * 24 * time.Hour
-	session := Session{Id: user.ID, Role: user.Role}
-	if err := s.storage.StoreSession(ctx, &key, expiredAt, &session); err != nil {
+	result, err := s.tokenSvc.GenerateNewToken()
+	if err != nil {
 		return nil, err
 	}
-	return &Token{Key: key, ExpireAt: expiredAt}, nil
+	session := Session{Id: user.ID, Role: user.Role}
+	marshaledSession, err := marshalSessios(&session)
+	if err != nil {
+		return nil, util.InternalServerErr("internal server error", fmt.Errorf("session marshal: %w", err))
+	}
+	expireAt := time.Until(result.ExpireAt)
+	if err := s.storage.StoreSession(ctx, &result.Key, expireAt, marshaledSession); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
-func (s *AuthService) Register(ctx context.Context, data *SignupInput) (*Token, error) {
+func (s *AuthService) Register(ctx context.Context, data *SignupInput) (*token.IssuedToken, error) {
 	isExist, err := s.storage.Check(ctx, data.Email)
 	if err != nil {
 		return nil, err
@@ -53,19 +56,28 @@ func (s *AuthService) Register(ctx context.Context, data *SignupInput) (*Token, 
 	}
 	data.Password = string(hashedPassword)
 	var user User
-	err = s.storage.Create(ctx, data, user)
+	err = s.storage.Create(ctx, data, &user)
 	if err != nil {
 		return nil, err
 	}
-	randByt := make([]byte, 32)
-	if _, err = rand.Read(randByt); err != nil {
-		return nil, util.InternalServerErr("internal server error", err)
-	}
-	key := hex.EncodeToString(randByt)
-	expiredAt := 7 * 24 * time.Hour
-	session := Session{Id: user.ID, Role: user.Role}
-	if err := s.storage.StoreSession(ctx, &key, expiredAt, &session); err != nil {
+	result, err := s.tokenSvc.GenerateNewToken()
+	if err != nil {
 		return nil, err
 	}
-	return &Token{Key: key, ExpireAt: expiredAt}, nil
+	expireAt := time.Until(result.ExpireAt)
+	session := Session{Id: user.ID, Role: user.Role}
+	marshaledSession, err := marshalSessios(&session)
+	if err != nil {
+		return nil, util.InternalServerErr("internal server error", fmt.Errorf("session marshal: %w", err))
+	}
+	if err := s.storage.StoreSession(ctx, &result.Key, expireAt, marshaledSession); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+func (s *AuthService) Logout(ctx context.Context, key string) error {
+	if err := s.storage.DeleteSession(ctx, key); err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
 }
