@@ -1,8 +1,0 @@
-.git 
-.gitignore
-.dockerignore
-.docker-compose.yaml
-.env
-.air.toml
-tmp
-
